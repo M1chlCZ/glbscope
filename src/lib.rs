@@ -3,6 +3,8 @@
 //! The crate parses the GLB container by hand, reads the JSON chunk, and
 //! reports geometry, texture, and structure statistics. [`check`] compares a
 //! [`Report`] with a [`Budget`] and returns one [`Finding`] per violation.
+//! [`diff_scans`] compares a current [`ScanReport`] with an earlier one to
+//! detect asset regressions.
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -11,6 +13,10 @@ use std::collections::HashMap;
 const GLB_MAGIC: u32 = 0x4654_6C67;
 const CHUNK_JSON: u32 = 0x4E4F_534A;
 const CHUNK_BIN: u32 = 0x004E_4942;
+const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+
+/// Version of the JSON scan report schema that the CLI writes.
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// Optional limits applied to one model. Every field is optional.
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -29,6 +35,13 @@ pub struct Budget {
     pub max_textures: Option<u64>,
     /// Maximum number of embedded image bytes.
     pub max_texture_bytes: Option<u64>,
+    /// Maximum texture width in pixels.
+    pub max_texture_width: Option<u64>,
+    /// Maximum texture height in pixels.
+    pub max_texture_height: Option<u64>,
+    /// Reject textures whose dimensions are not powers of two.
+    #[serde(default)]
+    pub require_power_of_two: bool,
     /// When not empty, only these extensions may appear in the file.
     #[serde(default)]
     pub allowed_extensions: Vec<String>,
@@ -45,7 +58,7 @@ impl Budget {
 }
 
 /// One budget violation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Finding {
     /// Budget rule or extension name that failed.
     pub rule: String,
@@ -53,10 +66,30 @@ pub struct Finding {
     pub actual: u64,
     /// Allowed value.
     pub limit: u64,
+    /// Human readable context, for example the texture name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Header information of one texture.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextureInfo {
+    /// Texture index in the glTF document.
+    pub index: u64,
+    /// Texture name, with the source image name as a fallback.
+    pub name: Option<String>,
+    /// Source image index.
+    pub source: Option<u64>,
+    /// Source image MIME type.
+    pub mime_type: Option<String>,
+    /// Width in pixels when the embedded header is valid.
+    pub width: Option<u32>,
+    /// Height in pixels when the embedded header is valid.
+    pub height: Option<u32>,
 }
 
 /// Axis aligned bounds collected from the POSITION accessors.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Bounds {
     /// Minimum corner.
     pub min: [f64; 3],
@@ -65,7 +98,7 @@ pub struct Bounds {
 }
 
 /// Statistics of one GLB file.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Report {
     /// Total file size in bytes.
     pub file_bytes: u64,
@@ -109,6 +142,128 @@ pub struct Report {
     pub max_depth: u64,
     /// Combined bounds, absent when no POSITION accessor has min and max.
     pub bounds: Option<Bounds>,
+    /// Per-texture header information.
+    #[serde(default)]
+    pub texture_details: Vec<TextureInfo>,
+}
+
+/// Result for one file in a scan report.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FileResult {
+    /// Path exactly as given on the command line or collected from a directory.
+    pub path: String,
+    /// Parsed statistics when the file is valid.
+    pub report: Option<Report>,
+    /// Read or parse error message when the file is invalid.
+    pub error: Option<String>,
+    /// Budget findings for this file.
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+/// JSON document that `--json` writes and `--baseline` accepts.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ScanReport {
+    /// Schema version of this document, see [`SCHEMA_VERSION`].
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    /// Per-file results.
+    #[serde(default)]
+    pub files: Vec<FileResult>,
+    /// Total number of findings.
+    #[serde(default)]
+    pub findings: u64,
+    /// Total number of files that fail to read or parse.
+    #[serde(default)]
+    pub errors: u64,
+}
+
+fn default_schema_version() -> u32 {
+    SCHEMA_VERSION
+}
+
+/// Change of one scalar metric between two scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Delta {
+    /// Baseline value.
+    pub from: u64,
+    /// Current value.
+    pub to: u64,
+}
+
+/// Change of one optional texture dimension between two scans.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DimensionDelta {
+    /// Baseline value in pixels.
+    pub from: Option<u32>,
+    /// Current value in pixels.
+    pub to: Option<u32>,
+}
+
+/// Dimension changes of one texture index between two scans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TextureDelta {
+    /// Texture index.
+    pub index: u64,
+    /// Texture name from the current scan, with the baseline name as a fallback.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Width change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<DimensionDelta>,
+    /// Height change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<DimensionDelta>,
+}
+
+/// Metric changes of one file present in both scans.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileDelta {
+    /// File path.
+    pub path: String,
+    /// File size change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<Delta>,
+    /// Triangle count change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub triangles: Option<Delta>,
+    /// Node count change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nodes: Option<Delta>,
+    /// Texture dimension changes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub textures: Vec<TextureDelta>,
+}
+
+/// One finding together with the path of the file it belongs to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileFinding {
+    /// File path.
+    pub path: String,
+    /// The finding.
+    pub finding: Finding,
+}
+
+/// Result of comparing a scan report with a baseline.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanDiff {
+    /// Files present only in the current scan.
+    #[serde(default)]
+    pub added: Vec<String>,
+    /// Files present only in the baseline.
+    #[serde(default)]
+    pub removed: Vec<String>,
+    /// Metric changes of files present in both scans.
+    #[serde(default)]
+    pub changed: Vec<FileDelta>,
+    /// Findings that are not in the baseline.
+    #[serde(default)]
+    pub new_findings: Vec<FileFinding>,
+    /// Baseline findings that are gone.
+    #[serde(default)]
+    pub removed_findings: Vec<FileFinding>,
+    /// True when bytes or triangles grow, or a new finding appears.
+    pub regression: bool,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -127,7 +282,7 @@ struct Gltf {
     #[serde(default)]
     materials: Vec<serde_json::Value>,
     #[serde(default)]
-    textures: Vec<serde_json::Value>,
+    textures: Vec<Texture>,
     #[serde(default)]
     images: Vec<Image>,
     #[serde(default)]
@@ -186,7 +341,20 @@ struct Accessor {
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct Texture {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    source: Option<usize>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Image {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    mime_type: Option<String>,
     #[serde(default)]
     buffer_view: Option<usize>,
 }
@@ -195,6 +363,8 @@ struct Image {
 #[serde(rename_all = "camelCase")]
 struct BufferView {
     #[serde(default)]
+    byte_offset: u64,
+    #[serde(default)]
     byte_length: u64,
 }
 
@@ -202,6 +372,89 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32> {
     let slice = bytes.get(offset..offset + 4).context("truncated GLB")?;
     let array: [u8; 4] = slice.try_into().context("truncated GLB")?;
     Ok(u32::from_le_bytes(array))
+}
+
+/// Read pixel dimensions from encoded PNG or JPEG image bytes.
+///
+/// The parser reads only the PNG `IHDR` chunk and the JPEG `SOFn` frame header.
+/// The function returns `None` for other formats, zero sized images, and
+/// truncated data.
+pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    png_dimensions(bytes).or_else(|| jpeg_dimensions(bytes))
+}
+
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes.get(..24)?;
+    if header[..8] != PNG_SIGNATURE {
+        return None;
+    }
+    let length = u32::from_be_bytes(header[8..12].try_into().ok()?);
+    if length != 13 || header[12..16] != b"IHDR"[..] {
+        return None;
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((width, height))
+}
+
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut offset = 2usize;
+    while offset < bytes.len() {
+        if bytes[offset] != 0xFF {
+            return None;
+        }
+        while offset < bytes.len() && bytes[offset] == 0xFF {
+            offset += 1;
+        }
+        let marker = *bytes.get(offset)?;
+        offset += 1;
+        match marker {
+            0x00 => return None,
+            0x01 | 0xD0..=0xD7 => continue,
+            0xD9 => return None,
+            _ => {}
+        }
+        let length_span = bytes.get(offset..offset + 2)?;
+        let length = u16::from_be_bytes(length_span.try_into().ok()?) as usize;
+        if length < 2 {
+            return None;
+        }
+        let end = offset.checked_add(length)?;
+        let payload = bytes.get(offset + 2..end)?;
+        if is_sof_marker(marker) {
+            if payload.len() < 5 {
+                return None;
+            }
+            let height = u32::from(u16::from_be_bytes(payload[1..3].try_into().ok()?));
+            let width = u32::from(u16::from_be_bytes(payload[3..5].try_into().ok()?));
+            if width == 0 || height == 0 {
+                return None;
+            }
+            return Some((width, height));
+        }
+        if marker == 0xDA {
+            return None;
+        }
+        offset = end;
+    }
+    None
+}
+
+fn is_sof_marker(marker: u8) -> bool {
+    matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF)
+}
+
+fn image_slice<'a>(bin: &'a [u8], view: &BufferView) -> Option<&'a [u8]> {
+    let start = usize::try_from(view.byte_offset).ok()?;
+    let length = usize::try_from(view.byte_length).ok()?;
+    let end = start.checked_add(length)?;
+    bin.get(start..end)
 }
 
 /// Parse one GLB document and return its statistics.
@@ -223,7 +476,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Report> {
     let mut offset = 12usize;
     let mut json: Option<&[u8]> = None;
     let mut bin_seen = false;
-    let mut bin_bytes = 0u64;
+    let mut bin_data: &[u8] = &[];
     while offset < bytes.len() {
         if bytes.len() - offset < 8 {
             bail!("truncated chunk header");
@@ -247,7 +500,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Report> {
                     bail!("duplicate BIN chunk");
                 }
                 bin_seen = true;
-                bin_bytes = length as u64;
+                bin_data = &bytes[start..end];
             }
             other => bail!("unknown chunk type {other:#010x}"),
         }
@@ -286,6 +539,28 @@ pub fn inspect(bytes: &[u8]) -> Result<Report> {
                 image_bytes += buffer_view.byte_length;
             }
         }
+    }
+
+    let mut texture_details = Vec::with_capacity(gltf.textures.len());
+    for (index, texture) in gltf.textures.iter().enumerate() {
+        let image = texture.source.and_then(|source| gltf.images.get(source));
+        let (width, height) = image
+            .and_then(|image| image.buffer_view)
+            .and_then(|view| gltf.buffer_views.get(view))
+            .and_then(|view| image_slice(bin_data, view))
+            .and_then(image_dimensions)
+            .map_or((None, None), |(width, height)| (Some(width), Some(height)));
+        texture_details.push(TextureInfo {
+            index: index as u64,
+            name: texture
+                .name
+                .clone()
+                .or_else(|| image.and_then(|image| image.name.clone())),
+            source: texture.source.map(|source| source as u64),
+            mime_type: image.and_then(|image| image.mime_type.clone()),
+            width,
+            height,
+        });
     }
 
     let mut memo = vec![None; gltf.nodes.len()];
@@ -341,7 +616,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Report> {
     Ok(Report {
         file_bytes: bytes.len() as u64,
         json_bytes: json.len() as u64,
-        bin_bytes,
+        bin_bytes: bin_data.len() as u64,
         generator: gltf.asset.generator.clone(),
         asset_version: gltf.asset.version.clone(),
         extensions_used: gltf.extensions_used.clone(),
@@ -360,6 +635,7 @@ pub fn inspect(bytes: &[u8]) -> Result<Report> {
         image_bytes,
         max_depth,
         bounds,
+        texture_details,
     })
 }
 
@@ -425,6 +701,43 @@ pub fn check(report: &Report, budget: &Budget) -> Vec<Finding> {
         report.image_bytes,
         budget.max_texture_bytes,
     );
+    for texture in &report.texture_details {
+        let label = texture_label(texture);
+        if let (Some(width), Some(limit)) = (texture.width, budget.max_texture_width) {
+            if u64::from(width) > limit {
+                findings.push(Finding {
+                    rule: "max_texture_width".to_string(),
+                    actual: u64::from(width),
+                    limit,
+                    detail: Some(format!("{label}: width {width} px, allowed {limit} px")),
+                });
+            }
+        }
+        if let (Some(height), Some(limit)) = (texture.height, budget.max_texture_height) {
+            if u64::from(height) > limit {
+                findings.push(Finding {
+                    rule: "max_texture_height".to_string(),
+                    actual: u64::from(height),
+                    limit,
+                    detail: Some(format!("{label}: height {height} px, allowed {limit} px")),
+                });
+            }
+        }
+        if budget.require_power_of_two {
+            if let (Some(width), Some(height)) = (texture.width, texture.height) {
+                if !width.is_power_of_two() || !height.is_power_of_two() {
+                    findings.push(Finding {
+                        rule: "require_power_of_two".to_string(),
+                        actual: 1,
+                        limit: 0,
+                        detail: Some(format!(
+                            "{label}: {width}x{height} px is not a power of two"
+                        )),
+                    });
+                }
+            }
+        }
+    }
     if !budget.allowed_extensions.is_empty() {
         for extension in &report.extensions_used {
             if !budget.allowed_extensions.contains(extension) {
@@ -432,6 +745,7 @@ pub fn check(report: &Report, budget: &Budget) -> Vec<Finding> {
                     rule: format!("allowed_extensions:{extension}"),
                     actual: 1,
                     limit: 0,
+                    detail: None,
                 });
             }
         }
@@ -442,10 +756,18 @@ pub fn check(report: &Report, budget: &Budget) -> Vec<Finding> {
                 rule: format!("required_extensions:{extension}"),
                 actual: 0,
                 limit: 1,
+                detail: None,
             });
         }
     }
     findings
+}
+
+fn texture_label(texture: &TextureInfo) -> String {
+    match &texture.name {
+        Some(name) => format!("texture {} \"{name}\"", texture.index),
+        None => format!("texture {}", texture.index),
+    }
 }
 
 fn push_limit(findings: &mut Vec<Finding>, rule: &str, actual: u64, limit: Option<u64>) {
@@ -455,7 +777,165 @@ fn push_limit(findings: &mut Vec<Finding>, rule: &str, actual: u64, limit: Optio
                 rule: rule.to_string(),
                 actual,
                 limit,
+                detail: None,
             });
         }
     }
+}
+
+/// Compare a baseline scan with a current scan.
+///
+/// A regression is a file that grows in bytes or triangles, or a finding that
+/// is absent from the baseline. Added files are reported and are a regression
+/// only when they carry new findings. Files that fail to parse in either scan
+/// are ignored.
+pub fn diff_scans(baseline: &ScanReport, current: &ScanReport) -> ScanDiff {
+    let baseline_files: HashMap<&str, &FileResult> = baseline
+        .files
+        .iter()
+        .filter(|file| file.report.is_some())
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let current_files: HashMap<&str, &FileResult> = current
+        .files
+        .iter()
+        .filter(|file| file.report.is_some())
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+
+    let added = current
+        .files
+        .iter()
+        .filter(|file| file.report.is_some() && !baseline_files.contains_key(file.path.as_str()))
+        .map(|file| file.path.clone())
+        .collect();
+    let removed = baseline
+        .files
+        .iter()
+        .filter(|file| file.report.is_some() && !current_files.contains_key(file.path.as_str()))
+        .map(|file| file.path.clone())
+        .collect();
+
+    let mut changed = Vec::new();
+    for file in &current.files {
+        let Some(report) = &file.report else {
+            continue;
+        };
+        let Some(baseline_report) = baseline_files
+            .get(file.path.as_str())
+            .and_then(|file| file.report.as_ref())
+        else {
+            continue;
+        };
+        let delta = FileDelta {
+            path: file.path.clone(),
+            bytes: scalar_delta(baseline_report.file_bytes, report.file_bytes),
+            triangles: scalar_delta(baseline_report.triangles, report.triangles),
+            nodes: scalar_delta(baseline_report.nodes, report.nodes),
+            textures: texture_deltas(&baseline_report.texture_details, &report.texture_details),
+        };
+        if delta.bytes.is_none()
+            && delta.triangles.is_none()
+            && delta.nodes.is_none()
+            && delta.textures.is_empty()
+        {
+            continue;
+        }
+        changed.push(delta);
+    }
+
+    let mut new_findings = Vec::new();
+    let mut removed_findings = Vec::new();
+    for file in &current.files {
+        if file.report.is_none() {
+            continue;
+        }
+        let baseline_findings: &[Finding] = match baseline_files.get(file.path.as_str()) {
+            Some(baseline_file) => &baseline_file.findings,
+            None => &[],
+        };
+        for finding in &file.findings {
+            if !baseline_findings.contains(finding) {
+                new_findings.push(FileFinding {
+                    path: file.path.clone(),
+                    finding: finding.clone(),
+                });
+            }
+        }
+    }
+    for file in &baseline.files {
+        if file.report.is_none() {
+            continue;
+        }
+        let current_findings: &[Finding] = match current_files.get(file.path.as_str()) {
+            Some(current_file) => &current_file.findings,
+            None => &[],
+        };
+        for finding in &file.findings {
+            if !current_findings.contains(finding) {
+                removed_findings.push(FileFinding {
+                    path: file.path.clone(),
+                    finding: finding.clone(),
+                });
+            }
+        }
+    }
+
+    let regression = !new_findings.is_empty()
+        || changed.iter().any(|delta| {
+            delta
+                .bytes
+                .as_ref()
+                .is_some_and(|bytes| bytes.to > bytes.from)
+                || delta
+                    .triangles
+                    .as_ref()
+                    .is_some_and(|triangles| triangles.to > triangles.from)
+        });
+
+    ScanDiff {
+        added,
+        removed,
+        changed,
+        new_findings,
+        removed_findings,
+        regression,
+    }
+}
+
+fn scalar_delta(from: u64, to: u64) -> Option<Delta> {
+    (from != to).then_some(Delta { from, to })
+}
+
+fn dimension_delta(from: Option<u32>, to: Option<u32>) -> Option<DimensionDelta> {
+    (from != to).then_some(DimensionDelta { from, to })
+}
+
+fn texture_deltas(baseline: &[TextureInfo], current: &[TextureInfo]) -> Vec<TextureDelta> {
+    let count = baseline.len().max(current.len());
+    let mut deltas = Vec::new();
+    for index in 0..count {
+        let baseline_texture = baseline.get(index);
+        let current_texture = current.get(index);
+        let width = dimension_delta(
+            baseline_texture.and_then(|texture| texture.width),
+            current_texture.and_then(|texture| texture.width),
+        );
+        let height = dimension_delta(
+            baseline_texture.and_then(|texture| texture.height),
+            current_texture.and_then(|texture| texture.height),
+        );
+        if width.is_none() && height.is_none() {
+            continue;
+        }
+        deltas.push(TextureDelta {
+            index: index as u64,
+            name: current_texture
+                .and_then(|texture| texture.name.clone())
+                .or_else(|| baseline_texture.and_then(|texture| texture.name.clone())),
+            width,
+            height,
+        });
+    }
+    deltas
 }

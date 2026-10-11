@@ -122,6 +122,7 @@ fn applies_budget_rules() {
         max_texture_bytes: Some(10),
         allowed_extensions: vec!["KHR_draco_mesh_compression".to_string()],
         required_extensions: vec!["KHR_materials_unlit".to_string()],
+        ..Budget::default()
     };
     let findings = check(&report, &budget);
     let rules: Vec<&str> = findings
