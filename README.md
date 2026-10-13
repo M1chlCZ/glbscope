@@ -13,6 +13,8 @@ Inspect GLB files and fail a build when a model exceeds an asset budget.
 - texture width and height, read from embedded PNG and JPEG headers
 - deepest node hierarchy level
 - combined bounding box from the POSITION accessors
+- Draco (`KHR_draco_mesh_compression`) and meshopt (`EXT_meshopt_compression`)
+  usage, with per-scan totals
 
 With `--budget` it compares the report with limits and exits with code 1 when a
 limit breaks. With `--baseline` it compares the current scan with an earlier
@@ -32,6 +34,8 @@ Rust toolchain v1.85 or later is required.
 glbscope models/hero.glb
 glbscope --budget budget.toml public/models
 glbscope --json public/models > report.json
+glbscope --format markdown --budget budget.toml public/models > report.md
+glbscope --format sarif --budget budget.toml public/models > glbscope.sarif
 glbscope --baseline report.json public/models
 glbscope --json --baseline report.json public/models > diff.json
 ```
@@ -44,6 +48,52 @@ file plus a summary. Exit codes:
 | 0 | No findings and no baseline regression. |
 | 1 | At least one budget finding, or a baseline regression. |
 | 2 | A file could not be read or parsed, or the arguments are invalid. |
+
+## Output formats
+
+`--format` selects the output document and defaults to `text`. `--json` is an
+alias for `--format json`; when both are given, the explicit `--format` wins.
+An unknown format is a usage error with exit code 2.
+
+| Format | Output |
+| --- | --- |
+| `text` | One line per file, one line per finding and a summary. |
+| `json` | The JSON scan report, see below. |
+| `markdown` | A report with a title, a totals line, a findings table and a pass or fail summary. |
+| `sarif` | A SARIF 2.1.0 document for code scanning, one result per finding. |
+
+The `markdown` and `sarif` formats describe a scan, so they reject
+`--baseline`; use `text` or `json` with a baseline.
+
+The `text` and `markdown` totals lines include the number of files that use
+Draco and the number that use meshopt compression.
+
+### Markdown report
+
+```
+# glbscope report
+
+2 files, 1 findings, 0 errors, 1 with draco, 0 with meshopt
+
+| File | Metric | Found | Budget |
+| --- | --- | --- | --- |
+| public/models/chair.glb | max_texture_width | 4096 | 2048 |
+
+Result: FAIL (1 finding)
+```
+
+The findings table lists the findings in scan order, one row per finding. The
+summary is `Result: PASS`, `Result: FAIL (n findings)` or, when a file could
+not be read, `Result: ERROR (n errors)`.
+
+### SARIF report
+
+`--format sarif` writes a SARIF 2.1.0 document with `glbscope` as the tool
+driver. Each finding becomes one result with level `error`, a human readable
+message and a physical location whose artifact location is the scanned file
+path, so an annotation lands on the model file. The driver carries one rule per
+finding kind with a short description, and the run properties carry the file,
+finding, error, Draco and meshopt totals.
 
 ## Budget file
 
@@ -143,7 +193,9 @@ only for intended growth and keep it in the repository.
             "width": 2048,
             "height": 2048
           }
-        ]
+        ],
+        "draco": true,
+        "meshopt": false
       },
       "error": null,
       "findings": [
@@ -157,14 +209,18 @@ only for intended growth and keep it in the repository.
     }
   ],
   "findings": 1,
-  "errors": 0
+  "errors": 0,
+  "draco_files": 1,
+  "meshopt_files": 0
 }
 ```
 
 The same document is accepted by `--baseline`. `schema_version` describes the
 document shape and is currently `1`; a baseline with a newer version is
 rejected. The `report` field contains `null` and `error` contains a message
-when a file could not be parsed.
+when a file could not be parsed. The `draco`, `meshopt`, `draco_files` and
+`meshopt_files` fields are optional on input, so reports and baselines written
+by earlier versions still load.
 
 ## Library
 
@@ -176,7 +232,9 @@ let diff = glbscope::diff_scans(&baseline, &current);
 ```
 
 `Report`, `Budget`, `Finding`, `ScanReport` and `ScanDiff` implement
-`serde::Serialize` and `serde::Deserialize`.
+`serde::Serialize` and `serde::Deserialize`. `Report` carries the `draco` and
+`meshopt` booleans; `ScanReport` carries the `draco_files` and `meshopt_files`
+totals.
 
 ## Continuous integration
 

@@ -3,6 +3,33 @@
 All notable changes to this package are documented in this file. The format
 follows Keep a Changelog, and the project uses semantic versioning.
 
+## [Unreleased]
+
+### Added
+
+- Draco and meshopt reporting. `Report` gained `draco` and `meshopt` booleans
+  and `ScanReport` gained `draco_files` and `meshopt_files` totals. Draco is
+  detected from `KHR_draco_mesh_compression` in `extensionsUsed`,
+  `extensionsRequired` or mesh primitive extensions; meshopt is detected from
+  `EXT_meshopt_compression` in the extension lists. The text and Markdown
+  totals lines print both counts, and the SARIF run properties carry them.
+- `--format <text|json|markdown|sarif>`, defaulting to `text`. `--json` is an
+  alias for `--format json`; an explicit `--format` wins when both are given.
+  An unknown format is a usage error with exit code 2.
+- Markdown output: a title, a totals line, a `File | Metric | Found | Budget`
+  findings table in scan order and a pass, fail or error summary.
+- SARIF 2.1.0 output: one rule per finding kind with a short description, one
+  `error` result per finding with a human readable message and physical
+  location, and the driver version and repository URL from the crate metadata.
+
+### Changed
+
+- The fields added to the JSON report are optional on input, so reports and
+  baselines written by earlier versions still load. Exit codes are unchanged:
+  0 clean, 1 findings, 2 errors.
+- `--baseline` supports the `text` and `json` formats; `markdown` and `sarif`
+  reject it with exit code 2.
+
 ## [0.2.0] - 2026-10-19
 
 ### Added

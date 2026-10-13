@@ -14,6 +14,8 @@ const GLB_MAGIC: u32 = 0x4654_6C67;
 const CHUNK_JSON: u32 = 0x4E4F_534A;
 const CHUNK_BIN: u32 = 0x004E_4942;
 const PNG_SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+const DRACO_EXTENSION: &str = "KHR_draco_mesh_compression";
+const MESHOPT_EXTENSION: &str = "EXT_meshopt_compression";
 
 /// Version of the JSON scan report schema that the CLI writes.
 pub const SCHEMA_VERSION: u32 = 1;
@@ -145,6 +147,12 @@ pub struct Report {
     /// Per-texture header information.
     #[serde(default)]
     pub texture_details: Vec<TextureInfo>,
+    /// True when the file declares or uses Draco mesh compression.
+    #[serde(default)]
+    pub draco: bool,
+    /// True when the file declares meshopt compression.
+    #[serde(default)]
+    pub meshopt: bool,
 }
 
 /// Result for one file in a scan report.
@@ -176,6 +184,12 @@ pub struct ScanReport {
     /// Total number of files that fail to read or parse.
     #[serde(default)]
     pub errors: u64,
+    /// Number of files that use Draco mesh compression.
+    #[serde(default)]
+    pub draco_files: u64,
+    /// Number of files that use meshopt compression.
+    #[serde(default)]
+    pub meshopt_files: u64,
 }
 
 fn default_schema_version() -> u32 {
@@ -327,6 +341,14 @@ struct Primitive {
     attributes: HashMap<String, usize>,
     #[serde(default)]
     indices: Option<usize>,
+    #[serde(default)]
+    extensions: PrimitiveExtensions,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimitiveExtensions {
+    #[serde(default, rename = "KHR_draco_mesh_compression")]
+    draco: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -448,6 +470,29 @@ fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 
 fn is_sof_marker(marker: u8) -> bool {
     matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF)
+}
+
+fn has_extension(gltf: &Gltf, name: &str) -> bool {
+    gltf.extensions_used
+        .iter()
+        .any(|extension| extension == name)
+        || gltf
+            .extensions_required
+            .iter()
+            .any(|extension| extension == name)
+}
+
+fn uses_draco(gltf: &Gltf) -> bool {
+    has_extension(gltf, DRACO_EXTENSION)
+        || gltf.meshes.iter().any(|mesh| {
+            mesh.primitives
+                .iter()
+                .any(|primitive| primitive.extensions.draco.is_some())
+        })
+}
+
+fn uses_meshopt(gltf: &Gltf) -> bool {
+    has_extension(gltf, MESHOPT_EXTENSION)
 }
 
 fn image_slice<'a>(bin: &'a [u8], view: &BufferView) -> Option<&'a [u8]> {
@@ -636,6 +681,8 @@ pub fn inspect(bytes: &[u8]) -> Result<Report> {
         max_depth,
         bounds,
         texture_details,
+        draco: uses_draco(&gltf),
+        meshopt: uses_meshopt(&gltf),
     })
 }
 

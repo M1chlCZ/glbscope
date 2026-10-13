@@ -84,6 +84,8 @@ fn scan_document(path: &str, bytes: &[u8], budget: &Budget) -> ScanReport {
     let report = inspect(bytes).expect("inspect");
     let findings = check(&report, budget);
     let count = findings.len() as u64;
+    let draco_files = u64::from(report.draco);
+    let meshopt_files = u64::from(report.meshopt);
     ScanReport {
         schema_version: SCHEMA_VERSION,
         files: vec![FileResult {
@@ -94,6 +96,8 @@ fn scan_document(path: &str, bytes: &[u8], budget: &Budget) -> ScanReport {
         }],
         findings: count,
         errors: 0,
+        draco_files,
+        meshopt_files,
     }
 }
 
@@ -314,6 +318,51 @@ fn baseline_reports_added_and_removed_files() {
     assert_eq!(diff.added, vec![third.display().to_string()]);
     assert_eq!(diff.removed, vec![second.display().to_string()]);
     fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn loads_baseline_without_compression_fields() {
+    let text = r#"{
+      "schema_version": 1,
+      "files": [
+        {
+          "path": "model.glb",
+          "report": {
+            "file_bytes": 100,
+            "json_bytes": 50,
+            "bin_bytes": 0,
+            "generator": null,
+            "asset_version": "2.0",
+            "extensions_used": [],
+            "extensions_required": [],
+            "scenes": 0,
+            "nodes": 0,
+            "meshes": 0,
+            "primitives": 0,
+            "accessors": 0,
+            "materials": 0,
+            "textures": 0,
+            "images": 0,
+            "animations": 0,
+            "vertices": 0,
+            "triangles": 0,
+            "image_bytes": 0,
+            "max_depth": 0,
+            "bounds": null
+          },
+          "error": null,
+          "findings": []
+        }
+      ],
+      "findings": 0,
+      "errors": 0
+    }"#;
+    let scan: ScanReport = serde_json::from_str(text).expect("scan report");
+    let report = scan.files[0].report.as_ref().expect("report");
+    assert!(!report.draco);
+    assert!(!report.meshopt);
+    assert_eq!(scan.draco_files, 0);
+    assert_eq!(scan.meshopt_files, 0);
 }
 
 #[test]

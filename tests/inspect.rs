@@ -49,6 +49,49 @@ const TRIANGLE: &str = r#"{
   "extensionsUsed": ["KHR_materials_unlit"]
 }"#;
 
+const DRACO: &str = r#"{
+  "asset": {"version": "2.0"},
+  "extensionsUsed": ["KHR_draco_mesh_compression"],
+  "extensionsRequired": ["KHR_draco_mesh_compression"],
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "extensions": {"KHR_draco_mesh_compression": {"bufferView": 0, "attributes": {"POSITION": 0}}}}]}],
+  "accessors": [{"count": 3}],
+  "bufferViews": [{"byteLength": 16}],
+  "buffers": [{"byteLength": 16}]
+}"#;
+
+const DRACO_PRIMITIVE_ONLY: &str = r#"{
+  "asset": {"version": "2.0"},
+  "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "extensions": {"KHR_draco_mesh_compression": {"bufferView": 0, "attributes": {"POSITION": 0}}}}]}],
+  "accessors": [{"count": 3}]
+}"#;
+
+const MESHOPT: &str = r#"{
+  "asset": {"version": "2.0"},
+  "extensionsUsed": ["EXT_meshopt_compression"],
+  "extensionsRequired": ["EXT_meshopt_compression"],
+  "bufferViews": [{"byteLength": 64, "extensions": {"EXT_meshopt_compression": {"buffer": 0, "byteOffset": 0, "byteLength": 64, "byteStride": 16, "mode": "ATTRIBUTES"}}}],
+  "buffers": [{"byteLength": 64}]
+}"#;
+
+#[test]
+fn detects_mesh_compression_extensions() {
+    let draco = inspect(&glb(DRACO, &[])).expect("inspect");
+    assert!(draco.draco);
+    assert!(!draco.meshopt);
+
+    let primitive_only = inspect(&glb(DRACO_PRIMITIVE_ONLY, &[])).expect("inspect");
+    assert!(primitive_only.draco);
+    assert!(!primitive_only.meshopt);
+
+    let meshopt = inspect(&glb(MESHOPT, &[])).expect("inspect");
+    assert!(!meshopt.draco);
+    assert!(meshopt.meshopt);
+
+    let plain = inspect(&glb(TRIANGLE, &[])).expect("inspect");
+    assert!(!plain.draco);
+    assert!(!plain.meshopt);
+}
+
 #[test]
 fn reports_triangle_statistics() {
     let report = inspect(&glb(TRIANGLE, &[0u8; 48])).expect("inspect");
