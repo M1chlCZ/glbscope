@@ -293,3 +293,48 @@ fn sarif_report_has_valid_shape() {
     assert_eq!(run["properties"]["meshoptFiles"], serde_json::json!(0));
     fs::remove_dir_all(&dir).ok();
 }
+
+#[test]
+fn writes_an_html_report() {
+    let dir = workspace("html");
+    let model = dir.join("model.glb");
+    fs::write(&model, glb(TRIANGLE)).expect("write model");
+    let output = binary()
+        .args(["--format", "html"])
+        .arg(&model)
+        .output()
+        .expect("run");
+    assert_eq!(output.status.code(), Some(0));
+    let html = String::from_utf8(output.stdout).expect("html utf8");
+    assert!(html.starts_with("<!DOCTYPE html>"));
+    assert!(html.contains("<style>"));
+    assert!(!html.contains("<script"));
+    assert!(html.contains("model.glb"));
+    assert!(!html.contains("Baseline diff"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn html_report_includes_the_baseline_diff() {
+    let dir = workspace("html-diff");
+    let model = dir.join("model.glb");
+    fs::write(&model, glb(TRIANGLE)).expect("write model");
+    let baseline = dir.join("baseline.json");
+    let scan = binary()
+        .arg("--json")
+        .arg(&model)
+        .output()
+        .expect("baseline run");
+    fs::write(&baseline, &scan.stdout).expect("write baseline");
+    let output = binary()
+        .args(["--format", "html", "--baseline"])
+        .arg(&baseline)
+        .arg(&model)
+        .output()
+        .expect("run");
+    assert_eq!(output.status.code(), Some(0));
+    let html = String::from_utf8(output.stdout).expect("html utf8");
+    assert!(html.contains("Baseline diff"));
+    assert!(!html.contains("<script"));
+    fs::remove_dir_all(&dir).ok();
+}

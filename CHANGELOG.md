@@ -3,6 +3,14 @@
 All notable changes to this package are documented in this file. The format
 follows Keep a Changelog, and the project uses semantic versioning.
 
+## [0.4.0] - 2026-11-29
+
+### Added
+
+- `--format html` writes a self-contained HTML report with summary cards, a
+  file table, findings and the baseline diff. The document inlines its
+  stylesheet, loads no external asset and accepts `--baseline`.
+
 ## [0.3.0] - 2026-10-13
 
 ### Added

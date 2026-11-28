@@ -36,6 +36,7 @@ glbscope --budget budget.toml public/models
 glbscope --json public/models > report.json
 glbscope --format markdown --budget budget.toml public/models > report.md
 glbscope --format sarif --budget budget.toml public/models > glbscope.sarif
+glbscope --format html --budget budget.toml public/models > report.html
 glbscope --baseline report.json public/models
 glbscope --json --baseline report.json public/models > diff.json
 ```
@@ -61,9 +62,18 @@ An unknown format is a usage error with exit code 2.
 | `json` | The JSON scan report, see below. |
 | `markdown` | A report with a title, a totals line, a findings table and a pass or fail summary. |
 | `sarif` | A SARIF 2.1.0 document for code scanning, one result per finding. |
+| `html` | A self-contained HTML report with summary cards, a file table, findings and the baseline diff. |
 
 The `markdown` and `sarif` formats describe a scan, so they reject
-`--baseline`; use `text` or `json` with a baseline.
+`--baseline`; use `text`, `json` or `html` with a baseline.
+
+The `html` document inlines its stylesheet and loads no external asset, so it
+opens from a file and attaches to a CI run as one artifact.
+
+```
+glbscope --format html --budget budget.toml public/models > report.html
+glbscope --format html --baseline report.json public/models > diff.html
+```
 
 The `text` and `markdown` totals lines include the number of files that use
 Draco and the number that use meshopt compression.

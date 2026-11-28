@@ -10,6 +10,8 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+mod html;
+
 /// Output format written by the command line tool.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
@@ -21,6 +23,8 @@ enum Format {
     Markdown,
     /// A SARIF 2.1.0 document for code scanning.
     Sarif,
+    /// A self-contained HTML report.
+    Html,
 }
 
 /// Inspect GLB files and check them against a budget.
@@ -81,7 +85,7 @@ fn run() -> Result<ExitCode> {
         Format::Text
     });
     if args.baseline.is_some() && matches!(format, Format::Markdown | Format::Sarif) {
-        bail!("--baseline supports the text and json formats only");
+        bail!("--baseline supports the text, json and html formats only");
     }
     let budget = match &args.budget {
         Some(path) => {
@@ -177,10 +181,14 @@ fn run() -> Result<ExitCode> {
 
     if let Some(baseline) = &baseline {
         let diff = diff_scans(baseline, &scan);
-        if format == Format::Json {
-            println!("{}", serde_json::to_string_pretty(&diff)?);
-        } else if !args.quiet {
-            print_diff(&diff);
+        match format {
+            Format::Json => println!("{}", serde_json::to_string_pretty(&diff)?),
+            Format::Html => println!("{}", html::render_html(&scan, Some(&diff))),
+            _ => {
+                if !args.quiet {
+                    print_diff(&diff);
+                }
+            }
         }
         return Ok(if errors > 0 {
             ExitCode::from(2)
@@ -207,6 +215,7 @@ fn run() -> Result<ExitCode> {
         Format::Json => println!("{}", serde_json::to_string_pretty(&scan)?),
         Format::Markdown => print_markdown(&scan),
         Format::Sarif => println!("{}", sarif_document(&scan)?),
+        Format::Html => println!("{}", html::render_html(&scan, None)),
     }
 
     Ok(if errors > 0 {
