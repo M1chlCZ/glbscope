@@ -25,6 +25,8 @@ enum Format {
     Sarif,
     /// A self-contained HTML report.
     Html,
+    /// A JUnit XML report for CI test dashboards.
+    Junit,
 }
 
 /// Inspect GLB files and check them against a budget.
@@ -84,7 +86,8 @@ fn run() -> Result<ExitCode> {
     } else {
         Format::Text
     });
-    if args.baseline.is_some() && matches!(format, Format::Markdown | Format::Sarif) {
+    if args.baseline.is_some() && matches!(format, Format::Markdown | Format::Sarif | Format::Junit)
+    {
         bail!("--baseline supports the text, json and html formats only");
     }
     let budget = match &args.budget {
@@ -216,6 +219,7 @@ fn run() -> Result<ExitCode> {
         Format::Markdown => print_markdown(&scan),
         Format::Sarif => println!("{}", sarif_document(&scan)?),
         Format::Html => println!("{}", html::render_html(&scan, None)),
+        Format::Junit => println!("{}", junit_document(&scan)),
     }
 
     Ok(if errors > 0 {
@@ -414,6 +418,70 @@ fn sarif_document(scan: &ScanReport) -> Result<String> {
         }],
     });
     Ok(serde_json::to_string_pretty(&document)?)
+}
+
+fn junit_document(scan: &ScanReport) -> String {
+    let failures = scan
+        .files
+        .iter()
+        .filter(|file| !file.findings.is_empty())
+        .count();
+    let errors = scan
+        .files
+        .iter()
+        .filter(|file| file.error.is_some())
+        .count();
+    let mut document = String::new();
+    document.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n");
+    document.push_str(&format!(
+        "<testsuite name=\"glbscope\" tests=\"{}\" failures=\"{failures}\" errors=\"{errors}\" skipped=\"0\">\n",
+        scan.files.len()
+    ));
+    for file in &scan.files {
+        let path = xml_escape(&file.path);
+        if let Some(error) = &file.error {
+            document.push_str(&format!(
+                "  <testcase classname=\"glbscope\" name=\"{path}\">\n    <error message=\"{}\"/>\n  </testcase>\n",
+                xml_escape(error)
+            ));
+            continue;
+        }
+        if file.findings.is_empty() {
+            document.push_str(&format!(
+                "  <testcase classname=\"glbscope\" name=\"{path}\"/>\n"
+            ));
+            continue;
+        }
+        let mut messages = Vec::with_capacity(file.findings.len());
+        for finding in &file.findings {
+            let mut message = format!("{} {} > {}", finding.rule, finding.actual, finding.limit);
+            if let Some(detail) = &finding.detail {
+                message.push_str(&format!(" ({detail})"));
+            }
+            messages.push(message);
+        }
+        let summary = xml_escape(&messages.join("\n"));
+        document.push_str(&format!(
+            "  <testcase classname=\"glbscope\" name=\"{path}\">\n    <failure message=\"{summary}\"/>\n  </testcase>\n"
+        ));
+    }
+    document.push_str("</testsuite>\n");
+    document
+}
+
+fn xml_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            other => escaped.push(other),
+        }
+    }
+    escaped
 }
 
 fn rule_description(rule: &str) -> String {

@@ -10,7 +10,7 @@ Inspect GLB files and fail a build when a model exceeds an asset budget.
 - node, mesh, primitive, accessor, material, texture, image, animation and scene counts
 - vertex and triangle counts
 - embedded image bytes
-- texture width and height, read from embedded PNG and JPEG headers
+- texture width and height, read from embedded PNG, JPEG, WebP and AVIF headers
 - deepest node hierarchy level
 - combined bounding box from the POSITION accessors
 - Draco (`KHR_draco_mesh_compression`) and meshopt (`EXT_meshopt_compression`)
@@ -63,8 +63,9 @@ An unknown format is a usage error with exit code 2.
 | `markdown` | A report with a title, a totals line, a findings table and a pass or fail summary. |
 | `sarif` | A SARIF 2.1.0 document for code scanning, one result per finding. |
 | `html` | A self-contained HTML report with summary cards, a file table, findings and the baseline diff. |
+| `junit` | A JUnit XML report with one test case per file and one failure per file with budget findings. |
 
-The `markdown` and `sarif` formats describe a scan, so they reject
+The `markdown`, `sarif` and `junit` formats describe a scan, so they reject
 `--baseline`; use `text`, `json` or `html` with a baseline.
 
 The `html` document inlines its stylesheet and loads no external asset, so it
@@ -73,6 +74,7 @@ opens from a file and attaches to a CI run as one artifact.
 ```
 glbscope --format html --budget budget.toml public/models > report.html
 glbscope --format html --baseline report.json public/models > diff.html
+glbscope --format junit --budget budget.toml public/models > glbscope-junit.xml
 ```
 
 The `text` and `markdown` totals lines include the number of files that use

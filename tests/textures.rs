@@ -60,6 +60,59 @@ fn jpeg(width: u16, height: u16) -> Vec<u8> {
     out
 }
 
+fn webp_lossless(width: u32, height: u32) -> Vec<u8> {
+    let bits = (width - 1) | ((height - 1) << 14);
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8L");
+    out.extend_from_slice(&5u32.to_le_bytes());
+    out.push(0x2F);
+    out.extend_from_slice(&bits.to_le_bytes());
+    out.resize(30, 0);
+    out
+}
+
+fn webp_extended(width: u32, height: u32) -> Vec<u8> {
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8X");
+    out.extend_from_slice(&10u32.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&(width - 1).to_le_bytes()[..3]);
+    out.extend_from_slice(&(height - 1).to_le_bytes()[..3]);
+    out
+}
+
+fn webp_lossy(width: u16, height: u16) -> Vec<u8> {
+    let mut out = b"RIFF".to_vec();
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(b"WEBP");
+    out.extend_from_slice(b"VP8 ");
+    out.extend_from_slice(&10u32.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0x9D, 0x01, 0x2A]);
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.resize(30, 0);
+    out
+}
+
+fn avif(width: u32, height: u32) -> Vec<u8> {
+    let mut out = 24u32.to_be_bytes().to_vec();
+    out.extend_from_slice(b"ftyp");
+    out.extend_from_slice(b"avif");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(b"mif1");
+    out.extend_from_slice(b"avif");
+    out.extend_from_slice(&20u32.to_be_bytes());
+    out.extend_from_slice(b"ispe");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out
+}
+
 fn textured_glb(mime: &str, image: &[u8]) -> Vec<u8> {
     let json = format!(
         r#"{{
@@ -102,6 +155,44 @@ fn rejects_unknown_and_truncated_headers() {
     let mut no_frame = jpeg(16, 16);
     no_frame[21] = 0xE1;
     assert_eq!(image_dimensions(&no_frame), None);
+}
+
+#[test]
+fn parses_webp_headers() {
+    assert_eq!(
+        image_dimensions(&webp_lossless(1024, 512)),
+        Some((1024, 512))
+    );
+    assert_eq!(image_dimensions(&webp_extended(640, 480)), Some((640, 480)));
+    assert_eq!(image_dimensions(&webp_lossy(320, 200)), Some((320, 200)));
+    assert_eq!(image_dimensions(&webp_lossless(16, 16)[..20]), None);
+}
+
+#[test]
+fn parses_avif_headers() {
+    assert_eq!(image_dimensions(&avif(1200, 900)), Some((1200, 900)));
+    let mut wrong_brand = avif(1200, 900);
+    wrong_brand[8..12].copy_from_slice(b"mif1");
+    wrong_brand[16..20].copy_from_slice(b"mif1");
+    wrong_brand[20..24].copy_from_slice(b"mif1");
+    assert_eq!(image_dimensions(&wrong_brand), None);
+    assert_eq!(image_dimensions(&avif(1200, 900)[..20]), None);
+}
+
+#[test]
+fn applies_texture_budgets_to_webp_and_avif() {
+    let budget = Budget::from_toml("max_texture_width = 800\n").expect("budget");
+    for image in [webp_lossless(1024, 512), avif(1024, 512)] {
+        let mime = if image.starts_with(b"RIFF") {
+            "image/webp"
+        } else {
+            "image/avif"
+        };
+        let report = inspect(&textured_glb(mime, &image)).expect("inspect");
+        let findings = check(&report, &budget);
+        assert_eq!(findings.len(), 1, "findings: {findings:?}");
+        assert_eq!(findings[0].rule, "max_texture_width");
+    }
 }
 
 #[test]

@@ -402,7 +402,79 @@ fn u32_at(bytes: &[u8], offset: usize) -> Result<u32> {
 /// The function returns `None` for other formats, zero sized images, and
 /// truncated data.
 pub fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
-    png_dimensions(bytes).or_else(|| jpeg_dimensions(bytes))
+    png_dimensions(bytes)
+        .or_else(|| jpeg_dimensions(bytes))
+        .or_else(|| webp_dimensions(bytes))
+        .or_else(|| avif_dimensions(bytes))
+}
+
+fn webp_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 30 || &bytes[..4] != b"RIFF" || &bytes[8..12] != b"WEBP" {
+        return None;
+    }
+    match &bytes[12..16] {
+        b"VP8X" => {
+            let width = 1 + u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]);
+            let height = 1 + u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]);
+            (width > 0 && height > 0).then_some((width, height))
+        }
+        b"VP8L" => {
+            if bytes[20] != 0x2F {
+                return None;
+            }
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            let width = (bits & 0x3FFF) + 1;
+            let height = ((bits >> 14) & 0x3FFF) + 1;
+            (width > 0 && height > 0).then_some((width, height))
+        }
+        b"VP8 " => {
+            if bytes[23..26] != [0x9D, 0x01, 0x2A] {
+                return None;
+            }
+            let width = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
+            let height = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
+            (width > 0 && height > 0).then_some((width, height))
+        }
+        _ => None,
+    }
+}
+
+fn avif_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 16 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let box_size = usize::try_from(u32::from_be_bytes(bytes[0..4].try_into().ok()?)).ok()?;
+    let brand_end = bytes.len().min(box_size.max(16));
+    let brands = bytes.get(8..brand_end)?;
+    if !brands
+        .chunks(4)
+        .any(|brand| brand == b"avif" || brand == b"avis")
+    {
+        return None;
+    }
+    let mut offset = 0usize;
+    while let Some(position) = find_bytes(&bytes[offset..], b"ispe") {
+        let start = offset + position;
+        let size = usize::try_from(u32::from_be_bytes(
+            bytes.get(start..start + 4)?.try_into().ok()?,
+        ))
+        .ok()?;
+        if size >= 20 {
+            let width = u32::from_be_bytes(bytes.get(start + 8..start + 12)?.try_into().ok()?);
+            let height = u32::from_be_bytes(bytes.get(start + 12..start + 16)?.try_into().ok()?);
+            if width > 0 && height > 0 {
+                return Some((width, height));
+            }
+        }
+        offset = start + 4;
+    }
+    None
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
 }
 
 fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {

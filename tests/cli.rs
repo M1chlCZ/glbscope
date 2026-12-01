@@ -315,6 +315,39 @@ fn writes_an_html_report() {
 }
 
 #[test]
+fn junit_report_lists_tests_and_failures() {
+    let dir = workspace("junit");
+    let model = dir.join("model.glb");
+    let budget = dir.join("budget.toml");
+    fs::write(&model, glb(TRIANGLE)).expect("write model");
+    let passing = binary()
+        .args(["--format", "junit"])
+        .arg(&model)
+        .output()
+        .expect("run");
+    assert_eq!(passing.status.code(), Some(0));
+    let xml = String::from_utf8(passing.stdout).expect("junit utf8");
+    assert!(xml.starts_with("<?xml version=\"1.0\""));
+    assert!(xml.contains("<testsuite name=\"glbscope\" tests=\"1\" failures=\"0\" errors=\"0\""));
+    assert!(xml.contains("<testcase classname=\"glbscope\""));
+    assert!(!xml.contains("<failure"));
+
+    fs::write(&budget, "max_triangles = 0\n").expect("write budget");
+    let failing = binary()
+        .args(["--format", "junit", "--budget"])
+        .arg(&budget)
+        .arg(&model)
+        .output()
+        .expect("run");
+    assert_eq!(failing.status.code(), Some(1));
+    let xml = String::from_utf8(failing.stdout).expect("junit utf8");
+    assert!(xml.contains("failures=\"1\""));
+    assert!(xml.contains("<failure message=\"max_triangles"));
+    assert!(!xml.contains(" & "), "unexpected unescaped ampersand");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn html_report_includes_the_baseline_diff() {
     let dir = workspace("html-diff");
     let model = dir.join("model.glb");

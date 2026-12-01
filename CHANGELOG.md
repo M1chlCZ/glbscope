@@ -3,6 +3,16 @@
 All notable changes to this package are documented in this file. The format
 follows Keep a Changelog, and the project uses semantic versioning.
 
+## [0.5.0] - 2026-12-10
+
+### Added
+
+- `--format junit` writes a JUnit XML report with one test case per file and
+  one failure per file that breaks a budget. Parse errors become error cases.
+- Texture dimensions are read from embedded WebP (lossy, lossless and
+  extended) and AVIF (`ispe`) headers, so the texture size budgets cover both
+  formats.
+
 ## [0.4.0] - 2026-11-29
 
 ### Added
